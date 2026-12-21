@@ -774,6 +774,8 @@ function loop() {
   body = null;
   if (lastPose) { const ls = lastPose[11], rs = lastPose[12];
     if (ls && rs && (ls.visibility ?? 1) > .4 && (rs.visibility ?? 1) > .4) body = { cx: (ls.x + rs.x) / 2, cy: (ls.y + rs.y) / 2, sw: Math.hypot(ls.x - rs.x, ls.y - rs.y) }; }
+  bodyEst = !body;
+  if (!body) body = estShoulders();     // phone close to the face: shoulders out of the picture → estimate them from the face
   const fv = E.frameVec(lastHands, body);
   fv.net = netFrameNow();
   frames.push(fv); if (frames.length > 75) frames.shift();
@@ -786,13 +788,24 @@ function loop() {
   const pts = lastHands.length * 21 + (lastPose ? 33 : 0) + (lastFace ? 478 : 0); $('mPts').textContent = pts;
   $('mMot').textContent = (mot * 100).toFixed(0); $('mMotBar').style.width = Math.min(100, mot * 400) + '%';
   $('mLat').firstChild.textContent = lat.toFixed(0);
-  $('hudL').innerHTML = `HANDS ${lastHands.length}<br>POINTS ${pts + (lastFace ? 478 : 0)}<br>BODY ${body ? 'LOCKED' : '—'}<br>FACE ${lastFace ? 'LOCKED' : '—'}`;
+  $('hudL').innerHTML = `HANDS ${lastHands.length}<br>POINTS ${pts + (lastFace ? 478 : 0)}<br>BODY ${body ? (bodyEst ? 'EST' : 'LOCKED') : '—'}<br>FACE ${lastFace ? 'LOCKED' : '—'}`;
 
   draw(mot);
   if (recording) recordStep(fv);
   else if (view === 'tr') translateStep(fv, mot, ts);
 }
 
+/* shoulders estimated from the face (cheek-to-cheek width ≈ 0.38 × shoulder width, shoulder line ≈ 0.9 face-widths under the chin);
+   with no face either, a typical selfie framing. Image coordinates, like the pose model's. */
+let bodyEst = false;
+function estShoulders() {
+  const k = (video.videoWidth || 4) / (video.videoHeight || 3);
+  if (lastFace && lastFace[234] && lastFace[454] && lastFace[152]) {
+    const a = lastFace[234], b = lastFace[454], c = lastFace[152], fw = Math.hypot((a.x - b.x) * k, a.y - b.y);
+    return { cx: c.x, cy: c.y + 0.9 * fw, sw: 2.6 * fw };
+  }
+  return { cx: 0.5, cy: 0.86, sw: 0.5 };
+}
 /* ---------- word-network features: both hands (by handedness), arms and face, in square pixels ---------- */
 const POSE_OK = p => p && (p.visibility ?? 1) > .4;
 function netFrameNow() {
@@ -804,6 +817,10 @@ function netFrameNow() {
     ps = { ls: g(11), rs: g(12), le: g(13), re: g(14), lw: g(15), rw: g(16) };
     // wrist hidden by the pose model: use the hand's own wrist
     if (!ps.rw && rh) ps.rw = rh[0]; if (!ps.lw && lh) ps.lw = lh[0]; }
+  if (!ps && body) {   // no shoulders seen: use the estimate (square units), wrists from the hands themselves
+    const k = (video.videoWidth || 4) / (video.videoHeight || 3), half = body.sw / 2;
+    ps = { ls: { x: body.cx * k + half, y: body.cy }, rs: { x: body.cx * k - half, y: body.cy }, le: null, re: null, lw: lh ? lh[0] : null, rw: rh ? rh[0] : null };
+  }
   const f14 = lastFace ? NetFeat.FACE_IDX.map(i => sq(lastFace[i])) : null;
   return NetFeat.frame(rh, lh, ps, f14);
 }
